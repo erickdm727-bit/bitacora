@@ -1214,6 +1214,57 @@ function todayCard(){
   return '';
 }
 
+
+// ---- importar / copiar rutinas ----
+const DAYN=['lunes','martes','miercoles','jueves','viernes','sabado','domingo'];
+function dayIdx(t){const n=norm(t).trim();if(!n)return -1;return DAYN.findIndex(d=>d===n||d.startsWith(n.slice(0,3))&&n.length>=3)}
+function matchEx(name){const n=norm(name).trim();if(!n)return null;const all=allEx();const strip=x=>norm(x).replace(/\(.*?\)/g,'').replace(/\s+/g,' ').trim();
+  return all.find(e=>e.id===n)||all.find(e=>norm(e.n)===n)||all.find(e=>strip(e.n)===strip(n))||all.find(e=>strip(e.n).startsWith(strip(n))&&strip(n).length>5)||null}
+function parseRoutines(txt){
+  txt=String(txt||'').trim();const out=[];if(!txt)return out;
+  if(/^[\[{]/.test(txt)){let j;try{j=JSON.parse(txt)}catch(e){throw new Error('El texto parece JSON pero tiene un error.')}
+    const arr=Array.isArray(j)?j:(j.rutinas||j.routines||[j]);
+    arr.forEach(r=>{const items=(r.ejercicios||r.items||[]).map(it=>{const rg=String(it.reps||'').split(/[-–a]/).map(Number);return{name:it.nombre||it.name||it.id||'',exId:(it.id&&exById(it.id))?it.id:null,sets:num(it.series||it.sets)||3,rmin:num(it.rmin)||rg[0]||8,rmax:num(it.rmax)||rg[1]||rg[0]||12}});
+      out.push({name:String(r.nombre||r.name||'Rutina').trim(),days:(r.dias||r.days||[]).map(dayIdx).filter(x=>x>=0),items})});
+  } else {
+    let cur=null;
+    txt.split(/\r?\n/).forEach(raw=>{const line=raw.trim();if(!line)return;
+      let m=line.match(/^(?:#+\s*)?rutina\s*[:\-]\s*(.+)$/i)||line.match(/^#+\s*(.+)$/);
+      if(m){let nm=m[1].trim(),days=[];const at=nm.match(/@\s*(.+)$/);if(at){days=at[1].split(/[,\/y]+/).map(dayIdx).filter(x=>x>=0);nm=nm.replace(/@.*$/,'').trim()}cur={name:nm,days,items:[]};out.push(cur);return}
+      m=line.match(/^d[ií]as?\s*[:\-]\s*(.+)$/i);if(m){if(cur)cur.days=m[1].split(/[,\/]|\sy\s/).map(dayIdx).filter(x=>x>=0);return}
+      if(!cur){cur={name:'Rutina importada',days:[],items:[]};out.push(cur)}
+      let t=line.replace(/^(?:[-•*·]|\d+[.)])\s*/,'');const re=/(\d+)\s*[x×X]\s*(\d+)(?:\s*(?:-|–|a)\s*(\d+))?/g;let mm,last=null;while((mm=re.exec(t)))last=mm;
+      let name=t,sets=1,rmin='',rmax='';if(last){name=t.slice(0,last.index);sets=+last[1];rmin=+last[2];rmax=last[3]?+last[3]:+last[2]}
+      name=name.replace(/[\s:|\-–—]+$/,'').replace(/\[(.+?)\]/,(a,b)=>{const e=exById(b.trim());return e?e.id:b}).trim();
+      if(!name)return;const ex=exById(name)||matchEx(name);
+      cur.items.push({name:ex?ex.n:name,exId:ex?ex.id:null,sets,rmin,rmax});
+    });
+  }
+  return out.filter(r=>r.items.length);
+}
+function routineText(r){const rs=cfg().routines||[];const days=DAYS.filter((_,d)=>weekIds(d).includes(r.id));
+  return [`Rutina: ${r.name}`].concat(days.length?[`Días: ${days.join(', ').toLowerCase()}`]:[]).concat(r.items.map(it=>{const ex=exById(it.exId);const n=ex?ex.n:it.exId;return ex&&ex.t==='c'?`- ${n}`:`- ${n}: ${it.sets}x${it.rmin}${it.rmax&&it.rmax!==it.rmin?'-'+it.rmax:''}`})).join('\n')}
+function importSheet(){
+  openSheet(sheetHead('Importar rutinas')+`<p class="small muted" style="margin:0 0 .5rem">Pega aquí la rutina que te pasó Claude, o abre un archivo .txt o .json.</p>
+  <textarea class="field" id="impTxt" rows="10" placeholder="Rutina: Pierna fuerza&#10;Días: lunes, jueves&#10;- Sentadilla con barra: 4x3-5&#10;- Prensa de piernas: 3x8-12"></textarea>
+  <div class="row" style="margin-top:.5rem"><button class="btn primary" style="flex:1" data-act="impCheck">Revisar</button><label class="btn">Abrir archivo<input type="file" accept=".txt,.json,text/plain,application/json" data-f="impfile" hidden></label></div>
+  <div id="impPrev"></div>`);
+}
+function impPreview(){const el=$('#impPrev');let rs;try{rs=parseRoutines($('#impTxt').value)}catch(e){el.innerHTML=`<p class="err">${esc(e.message)}</p>`;return}
+  ui.imp=rs;if(!rs.length){el.innerHTML='<p class="err">No encontré ejercicios. Revisa que cada ejercicio vaya en su propia línea.</p>';return}
+  const have=cfg().routines||[];const nNew=rs.reduce((a,r)=>a+r.items.filter(i=>!i.exId).length,0);const dup=rs.filter(r=>have.some(h=>norm(h.name)===norm(r.name))).length;
+  el.innerHTML=rs.map(r=>`<div class="card"><h3>${esc(r.name)}</h3>${r.days.length?`<p class="small muted" style="margin:.2rem 0">Días: ${r.days.map(d=>DAYS[d]).join(', ')}</p>`:''}<ul class="list">${r.items.map(i=>`<li class="item" style="padding:.4rem 0"><div class="t"><b>${esc(i.name)}</b><span>${i.rmin!==''?`${i.sets} × ${i.rmin}${i.rmax!==i.rmin?'–'+i.rmax:''}`:'Cardio / sin series'}${i.exId?'':' · ejercicio nuevo, se va a crear'}</span></div></li>`).join('')}</ul></div>`).join('')+
+  `${nNew?`<p class="small muted">${nNew} ${nNew===1?'ejercicio no está':'ejercicios no están'} en la biblioteca: se crean como ejercicios tuyos y luego puedes editarles músculos y técnica.</p>`:''}
+  ${dup?`<label class="lbl"><input type="checkbox" id="impRep" checked> Reemplazar ${dup===1?'la rutina que ya tienes':'las rutinas que ya tienes'} con el mismo nombre (conservas su progreso)</label>`:''}
+  <button class="btn primary block" style="margin-top:.6rem" data-act="impDo">Importar ${rs.length} ${rs.length===1?'rutina':'rutinas'}</button>`}
+function impDo(){const rs=ui.imp||[];if(!rs.length)return;const c=mcfg();c.routines=c.routines||[];c.custom=c.custom||[];const rep=$('#impRep')?$('#impRep').checked:false;let made=0;
+  rs.forEach(r=>{const items=r.items.map(i=>{let id=i.exId;if(!id){const ex0=matchEx(i.name);if(ex0)id=ex0.id;else{id='c-'+uid();c.custom.push({id,n:i.name,g:'completo',eq:'Otro',t:i.rmin===''?'c':'w',m:[],s:[],c:0,cues:[],err:'',f:'TK'})}}
+      const ex=exById(id)||c.custom.find(x=>x.id===id);return ex&&ex.t==='c'?{exId:id,sets:Math.max(1,i.sets||1),rmin:'',rmax:''}:{exId:id,sets:Math.max(1,i.sets||3),rmin:num(i.rmin)||8,rmax:Math.max(num(i.rmin)||8,num(i.rmax)||num(i.rmin)||12)}});
+    const old=rep&&c.routines.find(h=>norm(h.name)===norm(r.name));
+    let rid;if(old){old.items=items;rid=old.id}else{let nm=r.name;if(c.routines.some(h=>norm(h.name)===norm(nm))){let k=2;while(c.routines.some(h=>norm(h.name)===norm(nm+' '+k)))k++;nm=nm+' '+k}rid='r-'+uid();c.routines.push({id:rid,name:nm,items})}
+    r.days.forEach(d=>addToDay(c,d,rid));made++});
+  put('config',c);closeSheet();ui.imp=null;render();toast(made===1?'Rutina importada':made+' rutinas importadas')}
+
 function viewRoutines(){
   const d=ui.rDraft;
   if(d){
@@ -1226,8 +1277,8 @@ function viewRoutines(){
   }
   const rs=cfg().routines||[];
   return `<section class="hero"><h2>Rutinas</h2><p>Plantillas de ejercicios con series y rango de repeticiones objetivo.</p></section>
-  ${weekCard()}<button class="btn primary block" data-act="rNew">Nueva rutina</button>
-  ${rs.length?rs.map(r=>`<div class="card"><div class="row"><h3 style="flex:1">${esc(r.name)}</h3></div><p class="small muted" style="margin:.35rem 0 .7rem">${r.items.map(it=>{const ex=exById(it.exId);return esc(ex?ex.n:'?')+(ex&&ex.t!=='c'?` ${it.sets}×${it.rmin}${it.rmax!==it.rmin?'–'+it.rmax:''}`:'')}).join('<br>')}</p><div class="row"><button class="btn sm primary" data-act="startRoutine" data-id="${r.id}">Empezar</button><button class="btn sm" data-act="rEdit" data-id="${r.id}">Editar</button><button class="btn sm ghost danger" data-act="rRemove" data-id="${r.id}" data-confirm="1">Borrar</button></div></div>`).join(''):'<div class="empty">Todavía no tienes rutinas.</div>'}`;
+  ${weekCard()}<div class="row"><button class="btn primary" style="flex:1" data-act="rNew">Nueva rutina</button><button class="btn" data-act="rImport">Importar</button>${rs.length?'<button class="btn" data-act="rCopyAll">Copiar todas</button>':''}</div>
+  ${rs.length?rs.map(r=>`<div class="card"><div class="row"><h3 style="flex:1">${esc(r.name)}</h3></div><p class="small muted" style="margin:.35rem 0 .7rem">${r.items.map(it=>{const ex=exById(it.exId);return esc(ex?ex.n:'?')+(ex&&ex.t!=='c'?` ${it.sets}×${it.rmin}${it.rmax!==it.rmin?'–'+it.rmax:''}`:'')}).join('<br>')}</p><div class="row"><button class="btn sm primary" data-act="startRoutine" data-id="${r.id}">Empezar</button><button class="btn sm" data-act="rEdit" data-id="${r.id}">Editar</button><button class="btn sm" data-act="rCopy" data-id="${r.id}">Copiar</button><button class="btn sm ghost danger" data-act="rRemove" data-id="${r.id}" data-confirm="1">Borrar</button></div></div>`).join(''):'<div class="empty">Todavía no tienes rutinas.</div>'}`;
 }
 
 function favs(k){return (cfg()[k==='ex'?'favEx':'favFoods'])||[]}
@@ -1835,6 +1886,11 @@ async function act2(A,d,el){
     case 'shopClear':{const c=mcfg();c.shop=Object.assign(shopCfg(),{checked:{}});put('config',c);render();break}
     case 'shopCopy':{const sc=shopCfg();copyText(shopText(shopList(sc.days)||[],sc.days),'Lista copiada. Pégala en tus notas o en WhatsApp.');break}
     case 'wdayDel':{const c=mcfg();const v=c.week&&c.week[d.d];c.week=Object.assign({},c.week||{},{[d.d]:(Array.isArray(v)?v:(v?[v]:[])).filter(x=>x!==d.id)});put('config',c);render();break}
+    case 'rImport':importSheet();break;
+    case 'impCheck':impPreview();break;
+    case 'impDo':impDo();break;
+    case 'rCopy':{const r=(cfg().routines||[]).find(x=>x.id===d.id);if(r)copyText(routineText(r),'Rutina copiada. Pégala donde quieras o mándamela.');break}
+    case 'rCopyAll':copyText((cfg().routines||[]).map(routineText).join('\n\n'),'Rutinas copiadas.');break;
     case 'genWeek':genWeekSheet();break;
     case 'gwSet':ui.gw[d.k]=d.k==='n'?+d.v:d.v;genWeekSheet();break;
     case 'gwMake':makeWeek();closeSheet();render();toast('Semana creada. Revisa y ajusta lo que quieras.');break;
@@ -1914,6 +1970,7 @@ function change2(t){
   else if(t.dataset.f==='pshare'){const pl=mplan();pl.share[t.dataset.meal]=Math.max(0,num(t.value));put('config',mcfg());render()}
   else if(t.dataset.f==='pmeas'){ui.pmeas=t.value;render()}
   else if(t.dataset.f==='photo'){uploadPhoto(t.files&&t.files[0]);t.value=''}
+  else if(t.dataset.f==='impfile'){const f=t.files&&t.files[0];if(f){const r=new FileReader();r.onload=()=>{$('#impTxt').value=r.result;impPreview()};r.readAsText(f)}t.value=''}
   else if(t.dataset.f==='import'){importFile(t.files&&t.files[0]);t.value=''}
 }
 function repairFoods(){
