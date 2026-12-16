@@ -961,8 +961,10 @@ let docs={};
 const Sync={col:null,inflight:{},pending:{},dirty:{},timers:{}};
 function loadLocal(){try{const r=localStorage.getItem(LS);if(r)docs=JSON.parse(r)||{}}catch(e){}}
 function saveLocal(){try{const o={};for(const k in docs)if(!(docs[k]&&docs[k].kind==='photo'))o[k]=docs[k];localStorage.setItem(LS,JSON.stringify(o))}catch(e){}}
-function put(id,data){ if(data==null)delete docs[id]; else docs[id]=data; saveLocal(); if(Sync.col){Sync.dirty[id]=true;clearTimeout(Sync.timers[id]);queueWrite(id);} }
-function touch(id){ saveLocal(); if(!Sync.col)return; Sync.dirty[id]=true; clearTimeout(Sync.timers[id]); Sync.timers[id]=setTimeout(()=>queueWrite(id),700); }
+const PK=()=>LS.replace('bitacora-v1','bitacora-pend');
+function markPending(id){try{const a=JSON.parse(localStorage.getItem(PK())||'[]');if(!a.includes(id)){a.push(id);localStorage.setItem(PK(),JSON.stringify(a))}}catch(e){}}
+function put(id,data){ if(data==null)delete docs[id]; else docs[id]=data; saveLocal(); if(!Sync.col)markPending(id); if(Sync.col){Sync.dirty[id]=true;clearTimeout(Sync.timers[id]);queueWrite(id);} }
+function touch(id){ saveLocal(); if(!Sync.col){markPending(id);return} Sync.dirty[id]=true; clearTimeout(Sync.timers[id]); Sync.timers[id]=setTimeout(()=>queueWrite(id),700); }
 function queueWrite(id){
   if(Sync.inflight[id]){Sync.pending[id]=true;return}
   Sync.inflight[id]=true; Sync.dirty[id]=false;
@@ -986,6 +988,7 @@ async function connect(){
       limit:()=>({onSnapshot:(cb,err)=>F.onSnapshot(F.collection(F.db,...base),{includeMetadataChanges:true},
         snap=>cb({docs:snap.docs.map(d=>({id:d.id,exists:true,data:()=>d.data()})),metadata:{fromCache:snap.metadata.fromCache}}),err)})
     };
+    try{const pend=JSON.parse(localStorage.getItem(PK())||'[]');pend.forEach(k=>{Sync.dirty[k]=true;queueWrite(k)});localStorage.removeItem(PK())}catch(e){}
     let migrated=false;
     Sync.col.limit(1000).onSnapshot(snap=>{
       const remote={};
@@ -994,11 +997,12 @@ async function connect(){
       if(definitive&&!migrated){migrated=true;Object.keys(docs).forEach(k=>{if(!(k in remote))queueWrite(k)})}
       if(definitive) for(const k of Object.keys(docs)) if(!(k in remote)&&!busy(k)) delete docs[k];
       for(const k in remote) if(!busy(k)) docs[k]=remote[k];
-      saveLocal(); setStatus(definitive?'sync':'local'); requestRender();
+      saveLocal(); setStatus(definitive&&navigator.onLine!==false?'sync':'local'); requestRender();
     },err=>{console.error(err);setStatus('err');if(err&&err.code==='permission-denied')toast('Firestore rechazó el acceso. Revisa las reglas de seguridad.')});
   }catch(e){console.error(e);setStatus('local')}
 }
-function setStatus(s){const el=$('#status');el.className='status '+(s==='sync'?'sync':s==='err'?'err':'');el.querySelector('span').textContent=s==='sync'?'Guardado en tu cuenta':s==='err'?'Error al guardar':'Sin conexión'}
+function setStatus(s){const el=$('#status');el.className='status '+(s==='sync'?'sync':s==='err'?'err':'');el.querySelector('span').textContent=s==='sync'?'Guardado en tu cuenta':s==='err'?'Error al guardar':'Sin internet · se guarda y sube después'}
+window.addEventListener('offline',()=>setStatus('local'));window.addEventListener('online',()=>{if(Sync.col)setStatus('sync')});
 
 // ---------- modelo ----------
 function defaultCfg(){return{kind:'config',custom:[],routines:[],rest:90}}
@@ -2037,7 +2041,7 @@ let repaired=false;const _setStatus=setStatus;setStatus=function(x){_setStatus(x
 setTimeout(()=>{if(!Sync.col)repairFoods()},1500);
 
 
-function startApp(uid){LS='bitacora-v1-'+uid;docs={};Sync.col=null;loadLocal();render();connect()}
+function startApp(uid){try{localStorage.setItem('bitacora-last-uid',uid)}catch(e){}LS='bitacora-v1-'+uid;docs={};Sync.col=null;loadLocal();render();connect()}
 window.startApp=startApp;
 </script>
 <script type="module">
@@ -2065,8 +2069,14 @@ window.FB={db,doc,setDoc,deleteDoc,collection,onSnapshot,uid:null,email:'',logou
 let started=null;
 onAuthStateChanged(auth,u=>{
   if(u){FB.uid=u.uid;FB.email=u.email||'';login.hidden=true;if(started!==u.uid){started=u.uid;window.startApp(u.uid)}}
-  else{FB.uid=null;login.hidden=false;msg.textContent='Registra tus entrenos, comidas y progreso. Tus datos se guardan en tu cuenta de Google.';btn.hidden=false}
+  else{FB.uid=null;login.hidden=false;msg.textContent=navigator.onLine===false?'Sin internet. Necesitas conexión la primera vez para iniciar sesión.':'Registra tus entrenos, comidas y progreso. Tus datos se guardan en tu cuenta de Google.';btn.hidden=false}
 });
+</script>
+<script>
+// Si las librerías no cargan (sin internet), abre con los datos guardados en el teléfono.
+setTimeout(()=>{if(window.FB||!document.getElementById('login'))return;let u=null;try{u=localStorage.getItem('bitacora-last-uid')}catch(e){}
+  const L=document.getElementById('login');if(u&&L&&!L.hidden){L.hidden=true;window.startApp(u);toast('Sin internet: usas los datos guardados en este teléfono. Se suben cuando vuelva la conexión.')}
+  else if(L&&!u){document.getElementById('loginMsg').textContent='Necesitas internet la primera vez para iniciar sesión.'}},6000);
 </script>
 <script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}))}</script>
 </body></html>
